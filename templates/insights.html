@@ -19,6 +19,31 @@
   </div>
 {% else %}
 
+  <!-- 0. Interactive AI Wealth Copilot (On-Device Q&A) -->
+  <div class="card" style="margin-bottom: 24px; border-color: #bfdbfe; background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%);">
+    <div class="card-header">
+      <div>
+        <div class="card-title"><span>🤖</span> Interactive AI Wealth Copilot</div>
+        <div class="card-subtitle">Ask natural-language questions about your spending, affordability, or recurring commitments</div>
+      </div>
+      <span class="badge badge-info">On-Device NLP</span>
+    </div>
+
+    <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
+      <button type="button" class="btn btn-secondary btn-sm" onclick="askCopilot('What is my month-end forecast?')">Month-end forecast</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="askCopilot('Where is my money leaking?')">Money leaks</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="askCopilot('Can I afford 5000?')">Can I afford ₹5,000?</button>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="askCopilot('Show recurring subscriptions')">Recurring bills</button>
+    </div>
+
+    <div style="display: flex; gap: 10px;">
+      <input type="text" id="copilotQueryInput" class="form-control" placeholder="Ask e.g. What is my top merchant? or How much did I spend on Food?">
+      <button type="button" class="btn btn-primary" onclick="askCopilot()">Ask AI</button>
+    </div>
+
+    <div id="copilotAnswerBox" style="display: none; margin-top: 14px; padding: 14px 16px; background: #eff6ff; border-left: 4px solid #2563eb; border-radius: 8px; font-size: 0.9rem; color: #0f172a;"></div>
+  </div>
+
   <!-- 1. Personalized Saving Recommendations -->
   <div class="card" style="margin-bottom: 24px;">
     <div class="card-header">
@@ -259,4 +284,27 @@
   </div>
 
 {% endif %}
+
+<script>
+  async function askCopilot(presetQuery) {
+    const input = document.getElementById('copilotQueryInput');
+    const q = presetQuery || (input ? input.value.trim() : '');
+    if (!q) return;
+    if (input && presetQuery) input.value = presetQuery;
+    const box = document.getElementById('copilotAnswerBox');
+    box.style.display = 'block';
+    box.textContent = 'Analyzing your financial ledger...';
+    try {
+      const res = await fetch('/api/copilot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: q })
+      });
+      const data = await res.json();
+      box.textContent = (data && data.answer) ? data.answer.replace(/\*\*/g, '') : 'No answer returned.';
+    } catch (e) {
+      box.textContent = 'Could not reach Copilot service.';
+    }
+  }
+</script>
 {% endblock %}
