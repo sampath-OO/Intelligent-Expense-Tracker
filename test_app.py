@@ -231,5 +231,62 @@ class TestExpenseTracker(unittest.TestCase):
         self.assertIn(b"Month-over-Month Spending Comparison", resp.data)
         self.assertIn(b"Net Shift", resp.data)
 
+    def test_09_predictive_ai_goals_and_copilot(self):
+        user = database.get_user_by_email("tester_unit@example.com")
+        user_id = user["id"]
+
+        # 1. Savings Goals CRUD
+        ok, goal_id = database.create_savings_goal(user_id, "Emergency Fund", 50000.0, 10000.0, category="Safety Net")
+        self.assertTrue(ok)
+        self.assertTrue(database.contribute_savings_goal(goal_id, user_id, 5000.0))
+        goals = database.get_savings_goals(user_id)
+        target_g = next((g for g in goals if g["id"] == goal_id), None)
+        self.assertIsNotNone(target_g)
+        self.assertEqual(target_g["current_amount"], 15000.0)
+        self.assertEqual(target_g["progress_pct"], 30.0)
+        self.assertTrue(database.delete_savings_goal(goal_id, user_id))
+
+        # 2. Bulk Inline Transaction Edit
+        txs = database.get_transactions(user_id, limit=2)
+        if txs:
+            first = txs[0]
+            updated = database.bulk_update_transactions(user_id, [{
+                "id": first["id"],
+                "date": first["date"],
+                "description": first["description"] + " Verified",
+                "category": first["category"],
+                "type": first["type"],
+                "amount": first["amount"]
+            }])
+            self.assertEqual(updated, 1)
+
+        # 3. ML Predictive Engines & AI Copilot
+        all_txs = database.get_transactions(user_id)
+        df = pd.DataFrame(all_txs)
+        forecast = ml_engine.forecast_month_end(df)
+        self.assertTrue(forecast["has_forecast"])
+        self.assertGreater(forecast["projected_spend"], 0)
+
+        rec = ml_engine.detect_recurring_commitments(df)
+        self.assertIn("monthly_total", rec)
+
+        smart_caps = ml_engine.suggest_smart_budgets(df)
+        self.assertIn("Food & Dining", smart_caps)
+        self.assertGreater(smart_caps["Food & Dining"], 0)
+
+        dow = ml_engine.compute_day_of_week_profile(df)
+        self.assertEqual(len(dow), 7)
+
+        copilot_ans = ml_engine.answer_financial_query("What is my top merchant?", df)
+        self.assertIn("Top Outflow", copilot_ans)
+
+        # 4. Flask /api/copilot route
+        self.client.post("/login", data={"email": "tester_unit@example.com", "password": "securepass123"})
+        resp = self.client.post("/api/copilot", json={"query": "month-end forecast"})
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.get_json()
+        self.assertTrue(payload["success"])
+        self.assertIn("Forecast", payload["answer"])
+
 if __name__ == "__main__":
     unittest.main()

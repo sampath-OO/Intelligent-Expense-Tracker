@@ -141,4 +141,52 @@
     </div>
   </div>
 </div>
+
+<!-- Auto-Detected Recurring Bills & Subscriptions -->
+<div class="card">
+  <div class="card-header">
+    <div>
+      <div class="card-title">🔄 Auto-Detected Recurring Bills & Subscriptions</div>
+      <div class="card-subtitle">
+        Estimated monthly commitment: <strong class="num-mono">₹{{ "{:,.2f}".format(recurring.monthly_total or 0) }}</strong>
+        &bull; Annualized impact: <strong class="num-mono">₹{{ "{:,.2f}".format(recurring.annual_total or 0) }}</strong>
+      </div>
+    </div>
+  </div>
+
+  <div class="table-container">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Merchant / Subscription</th>
+          <th>Category</th>
+          <th>Pattern Cadence</th>
+          <th style="text-align: center;">Occurrences</th>
+          <th style="text-align: right;">Monthly Est.</th>
+          <th style="text-align: right;">Annual Impact</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if recurring and recurring['items'] %}
+          {% for r in recurring['items'] %}
+            <tr>
+              <td style="font-weight: 700; color: #0f172a;">{{ r.merchant }}</td>
+              <td><span class="badge badge-info">{{ r.category }}</span></td>
+              <td>{{ r.cadence }}</td>
+              <td style="text-align: center;">{{ r.occurrences }}</td>
+              <td class="num-mono" style="text-align: right; font-weight: 700; color: #ef4444;">₹{{ "{:,.2f}".format(r.monthly_estimate) }}</td>
+              <td class="num-mono" style="text-align: right; font-weight: 700; color: #0f172a;">₹{{ "{:,.2f}".format(r.annual_estimate) }}</td>
+            </tr>
+          {% endfor %}
+        {% else %}
+          <tr>
+            <td colspan="6" style="text-align: center; color: #94a3b8; padding: 24px;">
+              Upload multi-month transactions to unlock recurring subscription detection.
+            </td>
+          </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</div>
 {% endblock %}

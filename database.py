@@ -111,11 +111,27 @@ def init_db():
         )
     """)
 
+    # Savings Goals Table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS savings_goals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            target_amount REAL NOT NULL,
+            current_amount REAL NOT NULL DEFAULT 0.0,
+            deadline TEXT DEFAULT '',
+            category TEXT DEFAULT 'General Savings',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        )
+    """)
+
     # Indexes for performance
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, date)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_tx_hash ON transactions(tx_hash)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_budget_user_month ON budgets(user_id, month)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_cat_rules_user ON category_rules(user_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_goals_user ON savings_goals(user_id)")
 
     conn.commit()
     conn.close()
@@ -548,3 +564,102 @@ def get_insights(user_id, limit=20):
     ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+# ----------------- Bulk Transaction Updates -----------------
+
+def bulk_update_transactions(user_id, updated_rows):
+    """Updates multiple edited transactions in SQLite and refreshes their hashes."""
+    if not updated_rows:
+        return 0
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    updated_count = 0
+    for row in updated_rows:
+        tx_id = row.get("id")
+        if not tx_id:
+            continue
+        date = str(row.get("date", "")).strip()
+        desc = str(row.get("description", "")).strip()
+        cat = str(row.get("category", "General Expenses")).strip()
+        tx_type = str(row.get("type", "expense")).strip().lower()
+        try:
+            amt = float(row.get("amount", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if not date or not desc or amt <= 0 or tx_type not in ("income", "expense"):
+            continue
+        tx_hash = generate_tx_hash(user_id, date, amt, desc)
+        cursor.execute(
+            """UPDATE transactions
+               SET date = ?, description = ?, category = ?, type = ?, amount = ?, tx_hash = ?
+               WHERE id = ? AND user_id = ?""",
+            (date, desc, cat, tx_type, amt, tx_hash, int(tx_id), user_id)
+        )
+        updated_count += cursor.rowcount
+    conn.commit()
+    conn.close()
+    return updated_count
+
+# ----------------- Savings Goals -----------------
+
+def create_savings_goal(user_id, name, target_amount, current_amount=0.0, deadline="", category="General Savings"):
+    name_clean = (name or "").strip()
+    target_val = float(target_amount or 0.0)
+    current_val = max(0.0, float(current_amount or 0.0))
+    if not name_clean or target_val <= 0:
+        return False, "Goal name and positive target amount are required."
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """INSERT INTO savings_goals (user_id, name, target_amount, current_amount, deadline, category)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (user_id, name_clean, target_val, current_val, (deadline or "").strip(), (category or "General Savings").strip())
+    )
+    conn.commit()
+    goal_id = cursor.lastrowid
+    conn.close()
+    return True, goal_id
+
+def get_savings_goals(user_id):
+    conn = get_db_connection()
+    rows = conn.execute(
+        "SELECT * FROM savings_goals WHERE user_id = ? ORDER BY created_at DESC",
+        (user_id,)
+    ).fetchall()
+    conn.close()
+    goals = []
+    for r in rows:
+        d = dict(r)
+        target = float(d["target_amount"]) or 1.0
+        current = float(d["current_amount"])
+        d["progress_pct"] = round(min(100.0, (current / target) * 100.0), 1)
+        d["remaining"] = round(max(0.0, target - current), 2)
+        goals.append(d)
+    return goals
+
+def contribute_savings_goal(goal_id, user_id, add_amount):
+    amt = float(add_amount or 0.0)
+    if amt <= 0:
+        return False
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """UPDATE savings_goals
+           SET current_amount = MIN(target_amount * 2, MAX(0.0, current_amount + ?))
+           WHERE id = ? AND user_id = ?""",
+        (amt, int(goal_id), user_id)
+    )
+    conn.commit()
+    affected = cursor.rowcount
+    conn.close()
+    return affected > 0
+
+def delete_savings_goal(goal_id, user_id):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM savings_goals WHERE id = ? AND user_id = ?", (int(goal_id), user_id))
+    conn.commit()
+    affected = cursor.rowcount
+    conn.close()
+    return affected > 0

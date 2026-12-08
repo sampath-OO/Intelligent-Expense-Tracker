@@ -134,26 +134,18 @@ def dashboard():
 
     tx_all = database.get_transactions(user_id)
     df = pd.DataFrame(tx_all) if tx_all else pd.DataFrame()
-    overspend_analysis = ml_engine.generate_overspending_solutions(df, budget_data)
+    overspend_analysis = ml_engine.compute_financial_health_audit(df, budget_data)
     patterns = ml_engine.analyze_spending_patterns(df)
-
-    # Get latest insights
-    insights = database.get_insights(user_id, limit=3)
-    if not insights and tx_all:
-        recs = ml_engine.generate_personalized_recommendations(df, budget_data)
-        database.save_insights(user_id, recs)
-        insights = database.get_insights(user_id, limit=3)
+    forecast = ml_engine.forecast_month_end(df, target_month=current_mth, budget_utilization=budget_data)
 
     return render_template(
         "dashboard.html",
         active_page="dashboard",
         summary=summary,
         budget_data=budget_data,
-        recent_transactions=recent_txs,
-        top_payees=top_payees,
         overspend_analysis=overspend_analysis,
         patterns=patterns,
-        insights=insights
+        forecast=forecast
     )
 
 @app.route("/upload")
@@ -255,13 +247,31 @@ def merchants_page():
     user_id = session["user_id"]
     top_payees = database.get_top_payees(user_id, limit=50)
     rules = database.get_category_rules(user_id)
+    tx_all = database.get_transactions(user_id)
+    df = pd.DataFrame(tx_all) if tx_all else pd.DataFrame()
+    recurring = ml_engine.detect_recurring_commitments(df)
     return render_template(
         "merchants.html",
         active_page="merchants",
         payees=top_payees,
         rules=rules,
+        recurring=recurring,
         categories=database.ALL_CATEGORIES
     )
+
+@app.route("/api/copilot", methods=["POST"])
+@login_required
+def api_copilot():
+    user_id = session["user_id"]
+    data = request.get_json() or {}
+    query = data.get("query", "").strip()
+    tx_all = database.get_transactions(user_id)
+    df = pd.DataFrame(tx_all) if tx_all else pd.DataFrame()
+    current_mth = datetime.now().strftime("%Y-%m")
+    b_data = database.get_budget_utilization(user_id, current_mth)
+    goals = database.get_savings_goals(user_id)
+    answer = ml_engine.answer_financial_query(query, df, budget_utilization=b_data, savings_goals=goals)
+    return jsonify({"success": True, "answer": answer})
 
 @app.route("/api/category-rule/add", methods=["POST"])
 @login_required

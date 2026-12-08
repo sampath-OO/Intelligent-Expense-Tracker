@@ -348,6 +348,8 @@ def compute_financial_health_audit(transactions_df, budget_utilization=None):
             "anomalies": [],
             "recovery_roadmap": [],
             "solutions": [],
+            "forecast": {"has_forecast": False, "projected_spend": 0.0, "daily_burn_rate": 0.0, "breach_warnings": []},
+            "recurring_commitments": {"items": [], "monthly_total": 0.0, "annual_total": 0.0},
             "has_overspending": False,
             "total_overspend_amount": 0.0,
             "overspent_categories": []
@@ -575,6 +577,10 @@ def compute_financial_health_audit(transactions_df, budget_utilization=None):
         }
     ]
 
+    # Forecast and Recurring Commitments for holistic audit
+    forecast_data = forecast_month_end(transactions_df, budget_utilization=budget_utilization)
+    recurring_data = detect_recurring_commitments(transactions_df)
+
     return {
         "has_data": True,
         "total_income": round(total_income, 2),
@@ -591,6 +597,8 @@ def compute_financial_health_audit(transactions_df, budget_utilization=None):
         "anomalies": anomalies,
         "recovery_roadmap": roadmap,
         "solutions": solutions,
+        "forecast": forecast_data,
+        "recurring_commitments": recurring_data,
         "has_overspending": len(overspent_items) > 0 or total_expense > total_income,
         "total_overspend_amount": round(total_overspend, 2),
         "overspent_categories": overspent_items
@@ -664,3 +672,375 @@ def generate_personalized_recommendations(transactions_df, budget_utilization=No
         })
 
     return recommendations
+
+# =============================================================
+# Predictive Analytics & AI Wealth Copilot Engines
+# =============================================================
+
+def forecast_month_end(transactions_df, target_month=None, budget_utilization=None):
+    """
+    Projects end-of-month total outflow based on current burn rate and calendar pace,
+    and flags categories projected to exceed their allocated budgets.
+    """
+    import calendar
+    from datetime import datetime
+
+    if transactions_df.empty:
+        return {"has_forecast": False, "projected_spend": 0.0, "daily_burn_rate": 0.0, "breach_warnings": []}
+
+    df = transactions_df.copy()
+    df["date_dt"] = pd.to_datetime(df["date"], errors="coerce")
+    df["amount"] = pd.to_numeric(df["amount"], errors="coerce").fillna(0.0)
+    df = df.dropna(subset=["date_dt"])
+
+    expenses = df[df["type"] == "expense"].copy()
+    if expenses.empty:
+        return {"has_forecast": False, "projected_spend": 0.0, "daily_burn_rate": 0.0, "breach_warnings": []}
+
+    expenses["month_str"] = expenses["date_dt"].dt.strftime("%Y-%m")
+    if not target_month:
+        target_month = sorted(expenses["month_str"].unique())[-1]
+
+    m_exp = expenses[expenses["month_str"] == target_month]
+    if m_exp.empty:
+        target_month = sorted(expenses["month_str"].unique())[-1]
+        m_exp = expenses[expenses["month_str"] == target_month]
+
+    try:
+        year_int, month_int = map(int, target_month.split("-"))
+    except Exception:
+        now = datetime.now()
+        year_int, month_int = now.year, now.month
+
+    _, total_days = calendar.monthrange(year_int, month_int)
+    now = datetime.now()
+    if year_int == now.year and month_int == now.month:
+        elapsed_days = max(1, now.day)
+    else:
+        elapsed_days = max(1, int(m_exp["date_dt"].dt.day.max()))
+
+    current_spend = float(m_exp["amount"].sum())
+    daily_burn = current_spend / elapsed_days
+    projected_spend = daily_burn * total_days
+    days_remaining = max(0, total_days - elapsed_days)
+
+    m_inc = df[(df["type"] == "income") & (df["date_dt"].dt.strftime("%Y-%m") == target_month)]
+    month_income = float(m_inc["amount"].sum()) if not m_inc.empty else 0.0
+    projected_net = month_income - projected_spend if month_income > 0 else 0.0
+
+    # Early warning for categories trending toward budget breach
+    breach_warnings = []
+    if budget_utilization and budget_utilization.get("items"):
+        cat_spend = m_exp.groupby("category")["amount"].sum().to_dict()
+        for b in budget_utilization["items"]:
+            alloc = float(b.get("allocated", 0.0))
+            cat = b.get("category", "")
+            if alloc > 0:
+                spent_so_far = float(cat_spend.get(cat, b.get("spent", 0.0)))
+                proj_cat = (spent_so_far / elapsed_days) * total_days
+                if proj_cat > alloc and spent_so_far <= alloc:
+                    breach_warnings.append({
+                        "category": cat,
+                        "allocated": round(alloc, 2),
+                        "current_spent": round(spent_so_far, 2),
+                        "projected_spend": round(proj_cat, 2),
+                        "projected_overrun": round(proj_cat - alloc, 2)
+                    })
+
+    return {
+        "has_forecast": True,
+        "target_month": target_month,
+        "elapsed_days": elapsed_days,
+        "total_days": total_days,
+        "days_remaining": days_remaining,
+        "current_spend": round(current_spend, 2),
+        "daily_burn_rate": round(daily_burn, 2),
+        "projected_spend": round(projected_spend, 2),
+        "month_income": round(month_income, 2),
+        "projected_net": round(projected_net, 2),
+        "breach_warnings": breach_warnings
+    }
+
+def detect_recurring_commitments(transactions_df):
+    """
+    Detects recurring bills, subscriptions, and periodic merchant transfers
+    across transaction history and estimates monthly & annualized run-rates.
+    """
+    if transactions_df.empty:
+        return {"items": [], "monthly_total": 0.0, "annual_total": 0.0}
+
+    expenses = transactions_df[transactions_df["type"] == "expense"].copy()
+    if expenses.empty:
+        return {"items": [], "monthly_total": 0.0, "annual_total": 0.0}
+
+    expenses["amount"] = pd.to_numeric(expenses["amount"], errors="coerce").fillna(0.0)
+    expenses["date_dt"] = pd.to_datetime(expenses["date"], errors="coerce")
+    expenses = expenses.dropna(subset=["date_dt"])
+
+    # Normalize merchant descriptions (strip trailing numbers/punctuation)
+    expenses["norm_desc"] = expenses["description"].astype(str).apply(
+        lambda s: re.sub(r"[^a-zA-Z0-9\s]", "", s).strip().lower()
+    )
+
+    known_sub_keywords = [
+        "netflix", "spotify", "prime", "hotstar", "youtube", "apple", "airtel",
+        "jio", "broadband", "wifi", "rent", "electricity", "lic", "insurance",
+        "gym", "fitness", "milk", "newspaper", "maid", "maintenance", "sip", "emi"
+    ]
+
+    recurring_items = []
+    grouped = expenses.groupby("norm_desc")
+    for norm_name, grp in grouped:
+        if not norm_name:
+            continue
+        cnt = len(grp)
+        distinct_days = grp["date_dt"].dt.strftime("%Y-%m-%d").nunique()
+        avg_amt = float(grp["amount"].mean())
+        std_amt = float(grp["amount"].std()) if cnt > 1 else 0.0
+        cv = (std_amt / avg_amt) if avg_amt > 0 else 1.0
+
+        is_known_sub = any(kw in norm_name for kw in known_sub_keywords)
+        is_consistent_repeat = distinct_days >= 2 and (cv <= 0.35 or cnt >= 3)
+
+        if (is_known_sub and cnt >= 1) or is_consistent_repeat:
+            sample_desc = str(grp.iloc[0]["description"])
+            cat = str(grp.iloc[0]["category"])
+            months_spanned = max(1, grp["date_dt"].dt.strftime("%Y-%m").nunique())
+            est_monthly = float(grp["amount"].sum()) / months_spanned
+            # For fixed monthly subs appearing once, monthly = avg_amt
+            if is_known_sub and cnt == 1:
+                est_monthly = avg_amt
+            cadence = "Fixed Subscription / Bill" if cv <= 0.10 else "Habitual Recurring Payee"
+            recurring_items.append({
+                "merchant": sample_desc,
+                "category": cat,
+                "occurrences": int(cnt),
+                "avg_amount": round(avg_amt, 2),
+                "monthly_estimate": round(est_monthly, 2),
+                "annual_estimate": round(est_monthly * 12.0, 2),
+                "cadence": cadence,
+                "last_date": grp["date_dt"].max().strftime("%Y-%m-%d")
+            })
+
+    recurring_items.sort(key=lambda x: x["annual_estimate"], reverse=True)
+    monthly_total = sum(x["monthly_estimate"] for x in recurring_items)
+    annual_total = sum(x["annual_estimate"] for x in recurring_items)
+
+    return {
+        "items": recurring_items[:15],
+        "monthly_total": round(monthly_total, 2),
+        "annual_total": round(annual_total, 2)
+    }
+
+def suggest_smart_budgets(transactions_df):
+    """
+    Recommends calibrated category-level monthly budget caps based on historical
+    spending patterns and 50/30/20 guidelines.
+    """
+    import database
+    default_caps = {
+        "Food & Dining": 5000.0,
+        "Shopping & Retail": 4000.0,
+        "Travel & Transport": 3000.0,
+        "Personal & P2P Transfers": 2500.0,
+        "Bills & Utilities": 6000.0,
+        "Healthcare & Medical": 2000.0,
+        "Education & Learning": 2000.0,
+        "Entertainment & Recreation": 2000.0,
+        "General Expenses": 2000.0
+    }
+
+    if transactions_df.empty:
+        return default_caps
+
+    expenses = transactions_df[transactions_df["type"] == "expense"].copy()
+    if expenses.empty:
+        return default_caps
+
+    expenses["date_dt"] = pd.to_datetime(expenses["date"], errors="coerce")
+    expenses["amount"] = pd.to_numeric(expenses["amount"], errors="coerce").fillna(0.0)
+    expenses = expenses.dropna(subset=["date_dt"])
+
+    num_months = max(1, expenses["date_dt"].dt.strftime("%Y-%m").nunique())
+    wants_cats = {"Food & Dining", "Shopping & Retail", "Entertainment & Recreation", "Personal & P2P Transfers"}
+
+    suggested = {}
+    for cat in database.DEFAULT_BUDGET_CATEGORIES:
+        cat_sum = float(expenses[expenses["category"] == cat]["amount"].sum())
+        monthly_avg = cat_sum / num_months
+        if monthly_avg <= 0:
+            suggested[cat] = default_caps.get(cat, 2000.0)
+        else:
+            # Trim discretionary categories by 10% to foster savings, give 5% buffer to needs
+            factor = 0.90 if cat in wants_cats else 1.05
+            raw_cap = monthly_avg * factor
+            # Round nicely to nearest 500
+            nice_cap = max(500.0, round(raw_cap / 500.0) * 500.0)
+            suggested[cat] = float(nice_cap)
+
+    return suggested
+
+def compute_day_of_week_profile(transactions_df):
+    """
+    Aggregates expense spend across days of week (Mon-Sun) for behavioral analysis charts.
+    """
+    day_order = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    if transactions_df.empty:
+        return [{"day": d, "total": 0.0, "count": 0} for d in day_order]
+
+    expenses = transactions_df[transactions_df["type"] == "expense"].copy()
+    if expenses.empty:
+        return [{"day": d, "total": 0.0, "count": 0} for d in day_order]
+
+    expenses["date_dt"] = pd.to_datetime(expenses["date"], errors="coerce")
+    expenses["amount"] = pd.to_numeric(expenses["amount"], errors="coerce").fillna(0.0)
+    expenses = expenses.dropna(subset=["date_dt"])
+    expenses["day_name"] = expenses["date_dt"].dt.day_name()
+
+    grp = expenses.groupby("day_name")["amount"].agg(["sum", "count"]).to_dict(orient="index")
+    result = []
+    for d in day_order:
+        row = grp.get(d, {"sum": 0.0, "count": 0})
+        result.append({
+            "day": d,
+            "total": round(float(row["sum"]), 2),
+            "count": int(row["count"])
+        })
+    return result
+
+def answer_financial_query(query, transactions_df, budget_utilization=None, savings_goals=None):
+    """
+    On-device AI Wealth Copilot that answers natural-language questions over
+    a user's actual SQLite transactions, budgets, recurring bills, and goals.
+    """
+    q = (query or "").strip().lower()
+    if not q:
+        return "Please enter a question about your expenses, budgets, affordability, or savings goals."
+
+    if transactions_df.empty:
+        return "Your ledger currently has no recorded transactions. Import a bank statement PDF or CSV first so I can analyze your finances!"
+
+    df = transactions_df.copy()
+    df["amount"] = pd.to_numeric(df["amount"], errors="coerce").fillna(0.0)
+    expenses = df[df["type"] == "expense"].copy()
+    income = df[df["type"] == "income"].copy()
+
+    total_income = float(income["amount"].sum()) if not income.empty else 0.0
+    total_expense = float(expenses["amount"].sum()) if not expenses.empty else 0.0
+    balance = total_income - total_expense
+
+    # 1. Affordability Check: "can i afford 5000" / "buy 15000"
+    if any(w in q for w in ["afford", "buy", "purchase", "spend ₹", "cost"]):
+        nums = re.findall(r"[\d,]+(?:\.\d+)?", q.replace(",", ""))
+        if nums:
+            target_amt = float(nums[0])
+            forecast = forecast_month_end(df, budget_utilization=budget_utilization)
+            rem_budget = float(budget_utilization.get("remaining_budget", 0.0)) if budget_utilization else balance
+            if total_income > 0 and balance < target_amt:
+                return (
+                    f"⚠️ **Caution Advised for ₹{target_amt:,.2f} Purchase:** Your current net retained capital is **₹{balance:,.2f}**. "
+                    f"Making this purchase now would push your ledger into a deficit of **₹{abs(balance - target_amt):,.2f}**. "
+                    f"Consider saving ₹{target_amt / 3:,.2f}/month over the next 3 months instead."
+                )
+            elif budget_utilization and budget_utilization.get("total_budget", 0) > 0 and rem_budget < target_amt:
+                return (
+                    f"🔔 **Budget Guardrail Alert:** While your overall balance (₹{balance:,.2f}) covers ₹{target_amt:,.2f}, "
+                    f"you only have **₹{rem_budget:,.2f}** left in this month's total allocated budget. Purchasing now will cause a budget overrun."
+                )
+            else:
+                return (
+                    f"✅ **Financially Feasible:** At your current net balance of **₹{balance:,.2f}** (daily burn rate ₹{forecast.get('daily_burn_rate', 0):,.2f}/day), "
+                    f"a purchase of **₹{target_amt:,.2f}** fits cleanly without breaking liquidity."
+                )
+
+    # 2. Specific Category Inquiry
+    if not expenses.empty:
+        for cat in expenses["category"].unique():
+            cat_words = [w for w in re.split(r"[\s&]+", cat.lower()) if len(w) > 2]
+            if any(w in q for w in cat_words):
+                cat_df = expenses[expenses["category"] == cat]
+                cat_sum = float(cat_df["amount"].sum())
+                cat_cnt = len(cat_df)
+                pct_share = (cat_sum / total_expense * 100.0) if total_expense > 0 else 0.0
+                top_m = cat_df.groupby("description")["amount"].sum().idxmax()
+                return (
+                    f"📊 **{cat} Breakdown:** You have spent **₹{cat_sum:,.2f}** across **{cat_cnt} transactions** "
+                    f"(**{pct_share:.1f}%** of total outflow). Top payee in this category: **{top_m}**."
+                )
+
+    # 3. Recurring Subscriptions / Bills
+    if any(w in q for w in ["recurring", "subscription", "bill", "emi", "monthly commitment"]):
+        rec = detect_recurring_commitments(df)
+        items = rec.get("items", [])
+        if not items:
+            return "No fixed recurring subscriptions or multi-period habitual bills were detected yet."
+        top_names = ", ".join([f"{x['merchant']} (~₹{x['monthly_estimate']:,.0f}/mo)" for x in items[:4]])
+        return (
+            f"🔄 **Recurring Commitments Detected:** Identified **{len(items)} recurring payees** averaging "
+            f"**₹{rec['monthly_total']:,.2f}/month** (**₹{rec['annual_total']:,.2f}/year**). Top items: {top_names}."
+        )
+
+    # 4. Micro-expenses / Leakages
+    if any(w in q for w in ["leak", "micro", "small", "coffee", "tea", "snack", "drain", "save"]):
+        audit = compute_financial_health_audit(df, budget_utilization)
+        m = audit.get("micro_leakage", {})
+        sols = audit.get("solutions", [])
+        sol_str = f" Top action: **{sols[0]['title']}** ({sols[0]['impact']})." if sols else ""
+        return (
+            f"💧 **Leakage & Savings Audit:** You made **{m.get('count', 0)} micro-payments (≤ ₹50)** totaling "
+            f"**₹{m.get('total_amount', 0):,.2f}** (projected ₹{m.get('annualized_projection', 0):,.2f}/year).{sol_str}"
+        )
+
+    # 5. Top Merchant / Biggest Expense
+    if any(w in q for w in ["top", "biggest", "largest", "highest", "merchant", "payee", "where"]):
+        if expenses.empty:
+            return "No expense records found yet."
+        max_row = expenses.loc[expenses["amount"].idxmax()]
+        top_merchant = expenses.groupby("description")["amount"].sum().sort_values(ascending=False)
+        m_name = top_merchant.index[0]
+        m_val = float(top_merchant.iloc[0])
+        return (
+            f"🏆 **Top Outflow Drivers:**\n"
+            f"- **Highest-Volume Merchant:** {m_name} (**₹{m_val:,.2f}** total)\n"
+            f"- **Largest Single Expense:** {max_row['description']} — **₹{float(max_row['amount']):,.2f}** on {max_row['date']} ({max_row['category']})"
+        )
+
+    # 6. Forecast / Projection / Month-End
+    if any(w in q for w in ["forecast", "project", "end of month", "month end", "burn", "pace"]):
+        fc = forecast_month_end(df, budget_utilization=budget_utilization)
+        if not fc.get("has_forecast"):
+            return "Not enough dated expenses yet to project month-end burn."
+        warn_str = f" Warning: {len(fc['breach_warnings'])} categories are trending over budget." if fc["breach_warnings"] else " All budgeted categories are pacing safely."
+        return (
+            f"🔮 **Month-End Forecast ({fc['target_month']}):** At your daily burn rate of **₹{fc['daily_burn_rate']:,.2f}/day**, "
+            f"total spending is projected to hit **₹{fc['projected_spend']:,.2f}** by day {fc['total_days']}.{warn_str}"
+        )
+
+    # 7. Anomalies / Unusual
+    if any(w in q for w in ["anomal", "unusual", "weird", "suspicious", "outlier"]):
+        anom = detect_unusual_transactions(df)
+        if not anom:
+            return "✓ No statistical anomalies were flagged by Isolation Forest in your expense history."
+        top_a = anom[0]
+        return (
+            f"🔍 **Isolation Forest Outliers:** Found **{len(anom)} statistical outliers**. "
+            f"Most notable: **{top_a['description']}** for **₹{top_a['amount']:,.2f}** on {top_a['date']} ({top_a['reason']})."
+        )
+
+    # 8. Goals
+    if any(w in q for w in ["goal", "target", "fund", "plan"]):
+        if not savings_goals:
+            return "You haven't created any savings goals yet. Open **🎯 Budgets & Savings Goals** to set your first target!"
+        g = savings_goals[0]
+        return (
+            f"🎯 **Savings Goals Overview:** Tracking **{len(savings_goals)} active goals**. "
+            f"Latest goal '{g['name']}' is **{g['progress_pct']}% complete** (₹{g['current_amount']:,.2f} / ₹{g['target_amount']:,.2f})."
+        )
+
+    # Default Executive Summary Response
+    audit = compute_financial_health_audit(df, budget_utilization)
+    return (
+        f"📋 **Financial Snapshot:** Income **+₹{total_income:,.2f}**, Expenses **-₹{total_expense:,.2f}**, "
+        f"Net Balance **₹{balance:,.2f}** ({audit['health_grade']}). Ask me about a category (e.g. *'Food spend'*), "
+        f"affordability (e.g. *'Can I afford ₹5000?'*), *'recurring bills'*, *'month-end forecast'*, or *'leaks'*!"
+    )

@@ -135,127 +135,66 @@
   </div>
 </div>
 
-<!-- Multi-Column Insights & Activity Section -->
-<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 24px;">
-  <!-- Budget Utilization Preview -->
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <div class="card-title">Monthly Budget Health ({{ current_month }})</div>
-        <div class="card-subtitle">Spend vs allocated spending limits</div>
+<!-- Predictive Month-End Forecast & Liquidity Multipliers (Zero Duplication) -->
+{% if forecast and forecast.has_forecast %}
+<div class="card" style="margin-bottom: 24px; background: linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%); border-color: #bfdbfe;">
+  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px;">
+    <div>
+      <div style="font-size: 0.74rem; font-weight: 800; color: #1d4ed8; text-transform: uppercase; letter-spacing: 0.6px;">
+        🔮 Predictive Month-End Projection ({{ forecast.target_month }})
       </div>
-      <a href="{{ url_for('budget_page') }}" class="btn btn-secondary btn-sm">Manage</a>
+      <div style="font-size: 0.92rem; color: #1e293b; margin-top: 4px;">
+        Elapsed: <strong>Day {{ forecast.elapsed_days }} of {{ forecast.total_days }}</strong> &bull;
+        Spent So Far: <strong class="num-mono">₹{{ "{:,.2f}".format(forecast.current_spend) }}</strong> &bull;
+        Pace: <strong class="num-mono">₹{{ "{:,.2f}".format(forecast.daily_burn_rate) }}/day</strong>
+      </div>
+      {% if forecast.breach_warnings %}
+        <div style="margin-top: 8px; font-size: 0.82rem; color: #b91c1c; font-weight: 600;">
+          ⚠️ Early Pace Warning:
+          {% for w in forecast.breach_warnings[:3] %}
+            {{ w.category }} (+₹{{ "{:,.0f}".format(w.projected_overrun) }} est. over){% if not loop.last %}, {% endif %}
+          {% endfor %}
+        </div>
+      {% endif %}
     </div>
-
-    {% if budget_data['items'] %}
-      <div style="display: flex; flex-direction: column; gap: 16px;">
-        {% for b in budget_data['items'][:5] %}
-          <div>
-            <div style="display: flex; justify-content: space-between; font-size: 0.86rem; font-weight: 600; margin-bottom: 4px;">
-              <span>{{ b.category }}</span>
-              <span class="num-mono">₹{{ "{:,.0f}".format(b.spent) }} / ₹{{ "{:,.0f}".format(b.allocated) }} ({{ b.percentage }}%)</span>
-            </div>
-            <div class="progress-bar-bg">
-              <div class="progress-bar-fill {% if b.percentage >= 100 %}bg-rose{% elif b.percentage >= 80 %}bg-amber{% else %}bg-emerald{% endif %}"
-                   style="width: {{ [b.percentage, 100]|min }}%;"></div>
-            </div>
-          </div>
-        {% endfor %}
-      </div>
-    {% else %}
-      <p style="font-size: 0.88rem; color: #64748b; padding: 24px 0; text-align: center;">
-        No active budget limits configured yet.<br>
-        <a href="{{ url_for('budget_page') }}" style="font-weight: 600; color: #2563eb; display: inline-block; margin-top: 8px;">Set Category Budgets &rarr;</a>
-      </p>
-    {% endif %}
-  </div>
-
-  <!-- Top Payees & Contacts Directory Card -->
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <div class="card-title">Top Payees & Merchants</div>
-        <div class="card-subtitle">Entities with highest spending volume</div>
-      </div>
-      <a href="{{ url_for('transactions_page') }}" class="btn btn-secondary btn-sm">All Records</a>
+    <div style="text-align: right;">
+      <div style="font-size: 0.74rem; font-weight: 700; color: #64748b; text-transform: uppercase;">Projected Month-End Outflow</div>
+      <div class="num-mono" style="font-size: 1.45rem; font-weight: 800; color: #1e3a8a;">₹{{ "{:,.2f}".format(forecast.projected_spend) }}</div>
     </div>
-
-    {% if top_payees %}
-      <div style="display: flex; flex-direction: column; gap: 12px;">
-        {% for payee in top_payees %}
-          <div style="display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: #f8fafc; border: 1px solid #f1f5f9; border-radius: 10px;">
-            <div style="display: flex; align-items: center; gap: 12px;">
-              <div style="width: 36px; height: 36px; border-radius: 8px; background: #eff6ff; color: #2563eb; font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 0.88rem;">
-                {{ (payee.description or payee.payee or 'TX')[:2]|upper }}
-              </div>
-              <div>
-                <div style="font-weight: 700; color: #0f172a; font-size: 0.9rem;">{{ payee.description or payee.payee }}</div>
-                <div style="font-size: 0.76rem; color: #64748b;">{{ payee.tx_count }} transactions</div>
-              </div>
-            </div>
-            <div style="text-align: right;">
-              <div style="font-weight: 800; color: #dc2626; font-size: 0.95rem; font-family: var(--font-mono);">
-                ₹{{ "{:,.2f}".format(payee.total_amount) }}
-              </div>
-            </div>
-          </div>
-        {% endfor %}
-      </div>
-    {% else %}
-      <p style="font-size: 0.88rem; color: #64748b; padding: 24px 0; text-align: center;">
-        No payee volume recorded yet.
-      </p>
-    {% endif %}
   </div>
 </div>
+{% endif %}
 
-<!-- Recent Transactions Feed Card -->
-<div class="card">
-  <div class="card-header">
+<div class="summary-grid" style="grid-template-columns: repeat(3, 1fr);">
+  {% set coverage = (summary.total_income / summary.total_expense) if summary.total_expense > 0 else 0.0 %}
+  <div class="summary-card">
     <div>
-      <div class="card-title">Recent Transactions</div>
-      <div class="card-subtitle">Latest financial activities across accounts</div>
+      <div class="summary-label">Inflow / Outflow Coverage</div>
+      <div class="summary-value" style="color: {% if coverage >= 1.2 %}#16a34a{% elif coverage >= 1.0 %}#eab308{% else %}#dc2626{% endif %};">
+        {{ "{:.2f}x".format(coverage) }}
+      </div>
+      <div class="summary-trend">{% if coverage >= 1.2 %}Healthy surplus buffer{% else %}Monitor outflow pace{% endif %}</div>
     </div>
-    <a href="{{ url_for('transactions_page') }}" class="btn btn-secondary btn-sm">View All ({{ summary.total_transactions }})</a>
   </div>
 
-  <div class="table-container">
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th>Date</th>
-          <th>Description</th>
-          <th>Category</th>
-          <th>Type</th>
-          <th style="text-align: right;">Amount</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% if recent_transactions %}
-          {% for tx in recent_transactions %}
-            <tr>
-              <td class="num-mono" style="white-space: nowrap; font-size: 0.82rem; color: #64748b;">{{ tx.date }}</td>
-              <td style="font-weight: 600; color: #0f172a;">{{ tx.description }}</td>
-              <td><span class="badge badge-info">{{ tx.category }}</span></td>
-              <td>
-                <span class="badge {% if tx.type == 'income' %}badge-income{% else %}badge-expense{% endif %}">
-                  {{ tx.type|capitalize }}
-                </span>
-              </td>
-              <td class="num-mono" style="text-align: right; font-weight: 700; color: {% if tx.type == 'income' %}#10b981{% else %}#ef4444{% endif %};">
-                {% if tx.type == 'income' %}+{% else %}-{% endif %}₹{{ "{:,.2f}".format(tx.amount) }}
-              </td>
-            </tr>
-          {% endfor %}
-        {% else %}
-          <tr>
-            <td colspan="5" style="text-align: center; color: #94a3b8; padding: 32px;">
-              No transactions recorded yet. <a href="{{ url_for('upload_page') }}" style="color: #2563eb; font-weight: 600;">Upload a statement</a> to begin.
-            </td>
-          </tr>
-        {% endif %}
-      </tbody>
-    </table>
+  {% set ret_rate = ((summary.balance / summary.total_income) * 100) if summary.total_income > 0 else 0.0 %}
+  <div class="summary-card">
+    <div>
+      <div class="summary-label">Liquid Capital Retention</div>
+      <div class="summary-value" style="color: {% if ret_rate >= 20 %}#16a34a{% else %}#eab308{% endif %};">
+        {{ "{:.1f}%".format(ret_rate) }}
+      </div>
+      <div class="summary-trend">Target benchmark: &ge; 20%</div>
+    </div>
+  </div>
+
+  {% set avg_tx = (summary.total_expense / summary.total_transactions) if summary.total_transactions > 0 else 0.0 %}
+  <div class="summary-card">
+    <div>
+      <div class="summary-label">Average Expense Per Entry</div>
+      <div class="summary-value">₹{{ "{:,.2f}".format(avg_tx) }}</div>
+      <div class="summary-trend">Across {{ summary.total_transactions }} recorded ledger entries</div>
+    </div>
   </div>
 </div>
 {% endblock %}

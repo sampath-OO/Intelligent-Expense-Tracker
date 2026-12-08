@@ -12,9 +12,86 @@ from reportlab.platypus import (
 )
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.pdfgen import canvas
+from reportlab.graphics.shapes import Drawing, String
+from reportlab.graphics.charts.barcharts import HorizontalBarChart, VerticalBarChart
+from reportlab.graphics.charts.legends import Legend
 
 import database
 import ml_engine
+
+def build_category_chart_drawing(expenses_df):
+    """Creates a clean ReportLab vector horizontal bar chart for top spending categories."""
+    if expenses_df.empty:
+        return None
+    cat_grp = expenses_df.groupby("category")["amount"].sum().sort_values(ascending=True).tail(6)
+    if cat_grp.empty:
+        return None
+
+    drawing = Drawing(540, 155)
+    drawing.add(String(10, 142, "Top Expense Categories (INR)", fontName="Helvetica-Bold", fontSize=9, fillColor=colors.HexColor("#1e293b")))
+
+    chart = HorizontalBarChart()
+    chart.x = 145
+    chart.y = 15
+    chart.height = 115
+    chart.width = 360
+    chart.data = [[float(v) for v in cat_grp.values]]
+    chart.categoryAxis.categoryNames = [str(k)[:22] for k in cat_grp.index]
+    chart.categoryAxis.labels.fontName = "Helvetica"
+    chart.categoryAxis.labels.fontSize = 7.5
+    chart.categoryAxis.labels.fillColor = colors.HexColor("#334155")
+    chart.valueAxis.valueMin = 0
+    chart.valueAxis.labels.fontName = "Helvetica"
+    chart.valueAxis.labels.fontSize = 7
+    chart.valueAxis.labels.fillColor = colors.HexColor("#64748b")
+    chart.bars[0].fillColor = colors.HexColor("#2563eb")
+    chart.bars[0].strokeColor = colors.HexColor("#1d4ed8")
+    chart.barLabelFormat = "%.0f"
+    chart.barLabels.nudge = 6
+    chart.barLabels.fontName = "Helvetica-Bold"
+    chart.barLabels.fontSize = 7
+    chart.barLabels.fillColor = colors.HexColor("#0f172a")
+
+    drawing.add(chart)
+    return drawing
+
+def build_503020_chart_drawing(r50):
+    """Creates a grouped vertical bar chart comparing 50/30/20 Actual % vs Benchmark %."""
+    if not r50:
+        return None
+    drawing = Drawing(540, 145)
+    drawing.add(String(10, 132, "50/30/20 Allocation: Actual (%) vs Ideal Benchmark (%)", fontName="Helvetica-Bold", fontSize=9, fillColor=colors.HexColor("#1e293b")))
+
+    chart = VerticalBarChart()
+    chart.x = 55
+    chart.y = 24
+    chart.height = 95
+    chart.width = 310
+    chart.data = [
+        [float(r50.get("needs_pct", 0)), float(r50.get("wants_pct", 0)), float(r50.get("savings_pct", 0))],
+        [50.0, 30.0, 20.0]
+    ]
+    chart.categoryAxis.categoryNames = ["Essential Needs", "Discretionary Wants", "Net Savings"]
+    chart.categoryAxis.labels.fontName = "Helvetica-Bold"
+    chart.categoryAxis.labels.fontSize = 7.5
+    chart.valueAxis.valueMin = 0
+    chart.valueAxis.valueMax = max(60, float(r50.get("needs_pct", 0)) + 10, float(r50.get("wants_pct", 0)) + 10)
+    chart.valueAxis.labels.fontSize = 7
+    chart.bars[0].fillColor = colors.HexColor("#3b82f6")
+    chart.bars[1].fillColor = colors.HexColor("#10b981")
+
+    legend = Legend()
+    legend.x = 390
+    legend.y = 95
+    legend.fontName = "Helvetica"
+    legend.fontSize = 7.5
+    legend.colorNamePairs = [
+        (colors.HexColor("#3b82f6"), "Actual Share (%)"),
+        (colors.HexColor("#10b981"), "Benchmark Target (%)")
+    ]
+    drawing.add(chart)
+    drawing.add(legend)
+    return drawing
 
 def safe_text(val):
     """Safely escapes text for ReportLab XML parser."""
@@ -325,9 +402,24 @@ def generate_pdf_report(user_id, user_name, user_email, month=None, category=Non
 
     # Commentary note
     if r50.get("ai_commentary"):
-        r50_note = Paragraph(f"💡 <b>AI Commentary:</b> {safe_text(r50['ai_commentary'])}", body_style)
+        r50_note = Paragraph(f"<b>[AI Commentary]</b> {safe_text(r50['ai_commentary'])}", body_style)
         elements.append(r50_note)
-    elements.append(Spacer(1, 12))
+    elements.append(Spacer(1, 8))
+
+    # Visual Charts (50/30/20 + Category Distribution)
+    chart_503020 = build_503020_chart_drawing(r50)
+    if chart_503020:
+        elements.append(chart_503020)
+        elements.append(Spacer(1, 6))
+
+    if not df.empty:
+        exp_only = df[df["type"] == "expense"].copy()
+        if not exp_only.empty:
+            exp_only["amount"] = pd.to_numeric(exp_only["amount"], errors="coerce").fillna(0.0)
+            cat_chart = build_category_chart_drawing(exp_only)
+            if cat_chart:
+                elements.append(cat_chart)
+                elements.append(Spacer(1, 10))
 
     # ---------------------------------------------------------
     # 3. Category Overspending & Root-Cause Diagnosis
@@ -417,6 +509,52 @@ def generate_pdf_report(user_id, user_name, user_email, month=None, category=Non
         elements.append(anom_table)
         elements.append(Spacer(1, 4))
         elements.append(Paragraph("<i>* Compliance Notice: Anomalies are statistical variance indicators computed via Scikit-Learn Isolation Forest based on transaction size relative to category baseline. This is an advisory review, not confirmed fraud.</i>", ParagraphStyle('SubDisclaimer', parent=body_style, fontSize=7, textColor=colors.HexColor('#6b7280'))))
+        elements.append(Spacer(1, 10))
+
+    # ---------------------------------------------------------
+    # 5b. Month-End Forecast & Recurring Commitments
+    # ---------------------------------------------------------
+    fc = audit.get("forecast", {})
+    rec = audit.get("recurring_commitments", {})
+    if fc.get("has_forecast") or rec.get("items"):
+        elements.append(Paragraph("4b. Predictive Burn Forecast & Recurring Subscriptions", sec_header))
+        elements.append(Spacer(1, 5))
+
+        if fc.get("has_forecast"):
+            fc_html = (
+                f"<b>Month-End Burn Projection ({safe_text(fc.get('target_month', ''))}):</b> "
+                f"Current daily burn rate is <b>Rs. {fc.get('daily_burn_rate', 0):,.2f}/day</b> "
+                f"({fc.get('elapsed_days', 1)}/{fc.get('total_days', 30)} days elapsed). "
+                f"Projected total outflow by month-end: <b>Rs. {fc.get('projected_spend', 0):,.2f}</b>."
+            )
+            elements.append(Paragraph(fc_html, body_style))
+            elements.append(Spacer(1, 5))
+
+        rec_items = rec.get("items", [])
+        if rec_items:
+            rec_data = [["Recurring Payee / Subscription", "Category", "Cadence", "Monthly Est. (₹)", "Annual Impact (₹)"]]
+            for r_item in rec_items[:6]:
+                rec_data.append([
+                    safe_text(r_item["merchant"][:30]),
+                    safe_text(r_item["category"]),
+                    safe_text(r_item["cadence"]),
+                    f"₹{r_item['monthly_estimate']:,.2f}",
+                    f"₹{r_item['annual_estimate']:,.2f}"
+                ])
+            rec_table = Table(rec_data, colWidths=[150, 110, 115, 80, 85])
+            rec_table.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#f1f5f9')),
+                ('TEXTCOLOR', (0, 0), (-1, 0), colors.HexColor('#0f172a')),
+                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                ('FONTSIZE', (0, 0), (-1, 0), 8.0),
+                ('ALIGN', (3, 0), (4, -1), 'RIGHT'),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+                ('TOPPADDING', (0, 0), (-1, -1), 4),
+                ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f8fafc')]),
+                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#cbd5e1')),
+                ('FONTSIZE', (0, 1), (-1, -1), 7.5),
+            ]))
+            elements.append(rec_table)
         elements.append(Spacer(1, 10))
 
     # ---------------------------------------------------------
