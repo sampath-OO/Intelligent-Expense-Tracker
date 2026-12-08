@@ -95,22 +95,38 @@ with st.sidebar:
     </div>
     """, unsafe_allow_html=True)
 
-    # Live Net Balance Mini-Card in Sidebar
+    # Live Vault Snapshot Mini-Card in Sidebar
     net_bal = live_summary.get("balance", 0.0)
+    tx_cnt = live_summary.get("total_transactions", 0)
+    cat_cnt = len(live_summary.get("category_breakdown", []))
     bal_col = "#10B981" if net_bal >= 0 else "#EF4444"
     st.markdown(f"""
-    <div style="padding: 10px 12px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; margin-bottom: 14px;">
-        <div style="font-size: 0.68rem; font-weight: 700; color: #64748B; text-transform: uppercase;">Live Net Capital</div>
-        <div style="font-size: 1.05rem; font-weight: 800; color: {bal_col};" class="num-mono">₹{net_bal:,.2f}</div>
+    <div style="padding: 12px 14px; background: linear-gradient(135deg, #F8FAFC 0%, #EFF6FF 100%); border: 1px solid #E2E8F0; border-radius: 12px; margin-bottom: 10px;">
+        <div style="font-size: 0.68rem; font-weight: 700; color: #64748B; text-transform: uppercase; letter-spacing: 0.5px;">Live Net Capital</div>
+        <div style="font-size: 1.15rem; font-weight: 800; color: {bal_col}; margin-top: 2px;" class="num-mono">₹{net_bal:,.2f}</div>
+        <div style="display:flex; justify-content:space-between; font-size:0.72rem; color:#64748B; margin-top:6px; padding-top:6px; border-top:1px solid #E2E8F0;">
+            <span><strong>{tx_cnt}</strong> Records</span>
+            <span><strong>{cat_cnt}</strong> Categories</span>
+        </div>
     </div>
     """, unsafe_allow_html=True)
 
-    menu_selection = st.radio(
-        "Navigation",
-        core_config.NAV_PAGES,
-        key="nav_menu",
-        label_visibility="collapsed",
-    )
+    # Grouped Executive Pill Navigation
+    for group_title, items in core_config.NAV_GROUPS:
+        st.markdown(f'<div class="sidebar-group-title">{group_title}</div>', unsafe_allow_html=True)
+        for page_key, page_label in items:
+            is_active = st.session_state.nav_menu == page_key
+            display_label = f"{page_label}  ({tx_cnt})" if page_key == "📑 Transaction Ledger" and tx_cnt > 0 else page_label
+            if st.button(
+                display_label,
+                key=f"nav_btn_{page_key}",
+                type="primary" if is_active else "secondary",
+                width="stretch",
+            ):
+                st.session_state.nav_menu = page_key
+                st.rerun()
+
+    menu_selection = st.session_state.nav_menu
 
     st.markdown("---")
     avatar_char = (user_name or "U")[0].upper()
@@ -130,7 +146,7 @@ with st.sidebar:
     </div>
     """, unsafe_allow_html=True)
 
-    if st.button("Sign Out", width="stretch", type="secondary"):
+    if st.button("🚪 Sign Out", width="stretch", type="secondary"):
         _handle_logout()
 
 # 7. Clean Page Dispatch

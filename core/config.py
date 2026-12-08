@@ -21,6 +21,22 @@ NAV_PAGES = [
     "📄 AI Audit & Reports",
 ]
 
+NAV_GROUPS = [
+    ("WORKSPACE", [
+        ("📊 Financial Overview", "📊  Financial Overview"),
+        ("📥 Import Statements", "📥  Import Statements"),
+        ("📑 Transaction Ledger", "📑  Transaction Ledger"),
+    ]),
+    ("PAYEES & PLANNING", [
+        ("🏢 Merchants & Payees", "🏢  Merchants & Payees"),
+        ("🎯 Budgets & Savings Goals", "🎯  Budgets & Goals"),
+    ]),
+    ("AI & ADVISORY", [
+        ("🧠 AI Insights & Copilot", "🧠  Insights & Copilot"),
+        ("📄 AI Audit & Reports", "📄  Audit & Reports"),
+    ]),
+]
+
 
 def ensure_environment():
     """Ensures workspace directories, SQLite schema, and sample PDF exist."""

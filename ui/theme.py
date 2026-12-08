@@ -37,19 +37,44 @@ def inject_theme():
             max-width: 1260px;
         }
 
-        /* Sidebar Shell */
+        /* Sidebar Shell & Executive Pill Nav */
         [data-testid="stSidebar"] {
             background-color: #FFFFFF;
             border-right: 1px solid #E2E8F0;
         }
-        [data-testid="stSidebar"] [role="radiogroup"] label {
-            border-radius: 10px;
-            padding: 6px 10px;
-            margin-bottom: 2px;
-            transition: background-color 0.15s ease;
+        [data-testid="stSidebar"] .stButton > button {
+            justify-content: flex-start !important;
+            text-align: left !important;
+            padding: 0.5rem 0.85rem !important;
+            border-radius: 10px !important;
+            font-size: 0.88rem !important;
+            transition: all 0.15s ease !important;
         }
-        [data-testid="stSidebar"] [role="radiogroup"] label:hover {
-            background-color: #F1F5F9;
+        [data-testid="stSidebar"] .stButton > button[kind="secondary"] {
+            background-color: transparent !important;
+            border: 1px solid transparent !important;
+            color: #334155 !important;
+            font-weight: 600 !important;
+        }
+        [data-testid="stSidebar"] .stButton > button[kind="secondary"]:hover {
+            background-color: #F1F5F9 !important;
+            color: #0F172A !important;
+        }
+        [data-testid="stSidebar"] .stButton > button[kind="primary"] {
+            background-color: #EFF6FF !important;
+            border: 1px solid #BFDBFE !important;
+            border-left: 4px solid #2563EB !important;
+            color: #1D4ED8 !important;
+            font-weight: 700 !important;
+            box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08) !important;
+        }
+        .sidebar-group-title {
+            font-size: 0.67rem;
+            font-weight: 800;
+            color: #94A3B8;
+            letter-spacing: 0.9px;
+            text-transform: uppercase;
+            margin: 12px 0 6px 6px;
         }
 
         /* Metric Cards */

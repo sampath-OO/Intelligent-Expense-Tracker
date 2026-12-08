@@ -288,5 +288,46 @@ class TestExpenseTracker(unittest.TestCase):
         self.assertTrue(payload["success"])
         self.assertIn("Forecast", payload["answer"])
 
+    def test_10_pdfplumber_inline_phonepe_format(self):
+        sample_inline_text = """
+Transaction Statement for 8309406980
+22 Oct, 2026 - 21 Nov, 2026
+Date Transaction Details Type Amount
+Nov 21, 2026
+07:28 AM
+Received from Daddy CREDIT ₹500
+Transaction ID T2611210728275807348784
+UTR No. 577527507021
+Credited to XXXXXX9015
+Nov 15, 2026
+05:23 AM
+Paid to DEBIT ₹19
+METROPOLITAN TRANSPORT CORPORATION CHENNAI
+Transaction ID T2611150523392508150873
+UTR No. 224096037670
+Paid by XXXXXX9015
+Nov 01, 2026
+08:52 AM
+Paid to DEBIT ₹300
+SAVEETHA INSTITUTE OF MEDICAL AND TECHNICAL
+SCIENCES
+Transaction ID T2611010852272159977685
+UTR No. 770284069508
+Paid by XXXXXX9015
+"""
+        res = pdf_extractor._parse_text_strategies(sample_inline_text)
+        self.assertIsNotNone(res)
+        self.assertTrue(res["success"])
+        self.assertEqual(len(res["transactions"]), 3)
+        self.assertEqual(res["transactions"][0]["type"], "income")
+        self.assertEqual(res["transactions"][0]["amount"], 500.0)
+        self.assertEqual(res["transactions"][0]["category"], "Allowances & Gifts")
+        self.assertEqual(res["transactions"][1]["type"], "expense")
+        self.assertEqual(res["transactions"][1]["amount"], 19.0)
+        self.assertIn("METROPOLITAN TRANSPORT CORPORATION CHENNAI", res["transactions"][1]["description"])
+        self.assertEqual(res["transactions"][1]["category"], "Travel & Transport")
+        self.assertEqual(res["transactions"][2]["amount"], 300.0)
+        self.assertEqual(res["transactions"][2]["category"], "Healthcare & Medical")
+
 if __name__ == "__main__":
     unittest.main()

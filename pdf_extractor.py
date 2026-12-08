@@ -1,3 +1,5 @@
+"""Multi-strategy digital bank & UPI statement PDF parser."""
+
 import os
 import re
 from datetime import datetime
@@ -6,18 +8,12 @@ from ml_engine import categorize_transaction
 MONTH_NAMES = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec"
 
 DATE_PATTERNS = [
-    # Month Day, Year (e.g. Nov 21, 2026 or Nov 21 2026)
     (rf"^({MONTH_NAMES})[a-z]*\s+(\d{{1,2}}),?\s+(\d{{4}})$", ["%b %d, %Y", "%b %d %Y"]),
-    # Day Month Year (e.g. 21 Nov 2026 or 21-Nov-2026 or 21 Nov, 2026)
     (rf"^(\d{{1,2}})[-\s]({MONTH_NAMES})[a-z]*,?[-\s](\d{{4}})$", ["%d %b %Y", "%d-%b-%Y", "%d %b, %Y"]),
-    # YYYY-MM-DD or YYYY/MM/DD
     (r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}$", ["%Y-%m-%d", "%Y/%m/%d"]),
-    # DD/MM/YYYY or DD-MM-YYYY or MM/DD/YYYY
     (r"^\d{1,2}[/-]\d{1,2}[/-]\d{4}$", ["%d/%m/%Y", "%d-%m-%Y", "%m/%d/%Y"]),
-    # DD/MM/YY or DD-MM-YY
     (r"^\d{1,2}[/-]\d{1,2}[/-]\d{2}$", ["%d/%m/%y", "%d-%m-%y"]),
-    # DD-MMM-YY
-    (rf"^(\d{{1,2}})[-\s]({MONTH_NAMES})[a-z]*[-\s](\d{{2}})$", ["%d-%b-%y", "%d %b %y"])
+    (rf"^(\d{{1,2}})[-\s]({MONTH_NAMES})[a-z]*[-\s](\d{{2}})$", ["%d-%b-%y", "%d %b %y"]),
 ]
 
 INLINE_DATE_PATTERNS = [
@@ -25,7 +21,14 @@ INLINE_DATE_PATTERNS = [
     (rf"\b(\d{{1,2}}[-\s]({MONTH_NAMES})[a-z]*,?[-\s]\d{{4}})\b", ["%d %b %Y", "%d-%b-%Y", "%d %b, %Y"]),
     (r"\b(\d{4}[-/]\d{1,2}[-/]\d{1,2})\b", ["%Y-%m-%d", "%Y/%m/%d"]),
     (r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{4})\b", ["%d/%m/%Y", "%d-%m-%Y", "%m/%d/%Y"]),
-    (r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{2})\b", ["%d/%m/%y", "%d-%m-%y"])
+    (r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{2})\b", ["%d/%m/%y", "%d-%m-%y"]),
+]
+
+LEADING_DATE_PATTERNS = [
+    (rf"^((?:{MONTH_NAMES})[a-z]*\s+\d{{1,2}},?\s+\d{{4}})\b(.*)$", ["%b %d, %Y", "%b %d %Y"]),
+    (rf"^(\d{{1,2}}[-\s](?:{MONTH_NAMES})[a-z]*,?[-\s]\d{{4}})\b(.*)$", ["%d %b %Y", "%d-%b-%Y", "%d %b, %Y"]),
+    (r"^(\d{4}[-/]\d{1,2}[-/]\d{1,2})\b(.*)$", ["%Y-%m-%d", "%Y/%m/%d"]),
+    (r"^(\d{1,2}[/-]\d{1,2}[/-]\d{4})\b(.*)$", ["%d/%m/%Y", "%d-%m-%Y", "%m/%d/%Y"]),
 ]
 
 DISCARD_LINE_PREFIXES = (
@@ -33,11 +36,13 @@ DISCARD_LINE_PREFIXES = (
     "Date", "Transaction Details", "Type", "Amount", "This is a system",
     "This is an automatically", "Disclaimer", "Customer(s)", "terms-conditions",
     "Transaction Statement", "For any queries", "contact us at", "Balance",
-    "Statement Period", "Account Holder", "Branch", "Currency"
+    "Statement Period", "Account Holder", "Branch", "Currency",
 )
 
+
 def parse_date_str(date_str, is_exact=True):
-    cleaned = date_str.strip()
+    """Parses a standalone or inline date string into YYYY-MM-DD."""
+    cleaned = (date_str or "").strip()
     patterns = DATE_PATTERNS if is_exact else INLINE_DATE_PATTERNS
     for pat, formats in patterns:
         m = re.match(pat, cleaned, re.IGNORECASE) if is_exact else re.search(pat, cleaned, re.IGNORECASE)
@@ -55,17 +60,36 @@ def parse_date_str(date_str, is_exact=True):
                     continue
     return None
 
+
+def split_leading_date(line):
+    """Extracts a leading date and any remainder text from a line (e.g. 'Nov 21, 2026 07:28 AM ...')."""
+    cleaned = (line or "").strip()
+    for pat, _ in LEADING_DATE_PATTERNS:
+        m = re.match(pat, cleaned, re.IGNORECASE)
+        if m:
+            d_raw = m.group(1)
+            rest = m.group(2).strip()
+            parsed = parse_date_str(d_raw, is_exact=True)
+            if parsed:
+                return parsed, rest
+    return None, ""
+
+
 def clean_amount_str(val):
+    """Converts currency-formatted string to float."""
     if not val or val == "-":
         return 0.0
     val_str = str(val).replace(",", "").replace("₹", "").replace("$", "").replace("€", "").replace("£", "").strip()
+    val_str = re.sub(r"(?i)\b(?:rs\.?|inr|cr|dr|credit|debit)\b", "", val_str).strip()
     val_str = re.sub(r"[a-zA-Z]", "", val_str).strip()
     try:
         return float(val_str)
     except ValueError:
         return 0.0
 
+
 def clean_description(desc):
+    """Strips boilerplate statement footers, UTRs, and extra punctuation from descriptions."""
     if not desc:
         return "Transaction"
     d = desc
@@ -82,15 +106,17 @@ def clean_description(desc):
     d = re.sub(r"\s+", " ", d).strip()
     return d if d else "Transaction"
 
+
 def detect_statement_metadata(text):
+    """Identifies bank/UPI provider, masked account, and statement period from document text."""
     meta = {
         "provider": "Digital Statement",
         "account": "N/A",
-        "period": "Current Cycle"
+        "period": "Current Cycle",
     }
     text_lower = text.lower()
 
-    if "phonepe" in text_lower:
+    if "phonepe" in text_lower or ("transaction statement for" in text_lower and "utr no." in text_lower):
         meta["provider"] = "PhonePe UPI Statement"
     elif "google pay" in text_lower or "gpay" in text_lower:
         meta["provider"] = "Google Pay UPI Statement"
@@ -119,105 +145,103 @@ def detect_statement_metadata(text):
 
     return meta
 
-def extract_from_pdf(file_path):
+
+def _extract_inline_type_and_amount(line):
     """
-    Extracts transactions from ANY bank or UPI statement PDF (PhonePe, GPay, Paytm, SBI, HDFC, ICICI, etc.)
+    Handles both standalone lines ('CREDIT', '₹500') and merged horizontal PhonePe/pdfplumber lines
+    such as 'Received from Daddy CREDIT ₹500' or 'Paid to DEBIT ₹19'.
+    Returns (entry_type_or_None, amount_float, leftover_description_text).
     """
-    if not os.path.exists(file_path):
-        return {
-            "success": False,
-            "transactions": [],
-            "is_scanned": False,
-            "message": "File not found."
-        }
+    working = (line or "").strip()
+    entry_type = None
+    amt_val = 0.0
 
-    extracted_text = ""
-    pages_text = []
+    # 1. Detect CREDIT / DEBIT / CR / DR anywhere as whole token
+    m_type = re.search(r"(?:^|\s)(CREDIT|DEBIT|CR|DR)(?=\s|$)", working, re.IGNORECASE)
+    if m_type:
+        tok = m_type.group(1).upper()
+        entry_type = "income" if tok in ("CREDIT", "CR") else "expense"
+        working = (working[:m_type.start()] + " " + working[m_type.end():]).strip()
 
-    # 1. Read PDF text using pdfplumber or pypdf
-    try:
-        import pdfplumber
-        with pdfplumber.open(file_path) as pdf:
-            for page in pdf.pages:
-                txt = page.extract_text() or ""
-                pages_text.append(txt)
-                extracted_text += "\n" + txt
-    except Exception:
-        try:
-            import pypdf
-            reader = pypdf.PdfReader(file_path)
-            for page in reader.pages:
-                txt = page.extract_text() or ""
-                pages_text.append(txt)
-                extracted_text += "\n" + txt
-        except Exception as e2:
-            return {
-                "success": False,
-                "transactions": [],
-                "is_scanned": False,
-                "message": f"Could not read PDF file: {str(e2)}"
-            }
+    # 2. Detect explicit currency amount (₹500, Rs. 500, INR 1,250.00) or standalone number line
+    m_curr = re.search(r"(?:₹|Rs\.?|INR|\$|€|£)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)", working, re.IGNORECASE)
+    if m_curr:
+        amt_val = clean_amount_str(m_curr.group(1))
+        working = (working[:m_curr.start()] + " " + working[m_curr.end():]).strip()
+    elif re.match(r"^[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?$", working) or re.match(r"^[0-9]+(?:\.[0-9]{1,2})?$", working):
+        if not working.startswith("XXXX") and len(working) <= 12:
+            amt_val = clean_amount_str(working)
+            working = ""
 
-    # 2. Check for scanned / empty PDF
-    clean_all = re.sub(r"\s+", "", extracted_text)
-    if len(clean_all) < 25:
-        return {
-            "success": False,
-            "transactions": [],
-            "is_scanned": True,
-            "message": "This PDF appears to be a scanned image or contains no selectable digital text. OCR support is not included in the initial version. Please upload a digital bank statement with selectable text."
-        }
+    return entry_type, amt_val, re.sub(r"\s+", " ", working).strip()
 
+
+def _parse_text_strategies(extracted_text):
+    """Runs Strategy A (Block/PhonePe), Strategy B (Tabular), and Strategy C (Single-line) on extracted text."""
     lines = [line.strip() for line in extracted_text.split("\n") if line.strip()]
     metadata = detect_statement_metadata(extracted_text)
 
     # -------------------------------------------------------------
-    # Strategy A: PhonePe / UPI & Alternating Block Parser
+    # Strategy A: PhonePe / UPI & Block Parser (supports both split-cell and inline horizontal lines)
     # -------------------------------------------------------------
     i = 0
     phonepe_txs = []
     while i < len(lines):
-        line = lines[i]
-        parsed_date = parse_date_str(line, is_exact=True)
-        if parsed_date and i + 2 < len(lines):
-            offset = 1
-            if re.match(r"^\d{1,2}:\d{2}\s*(?:AM|PM|am|pm)?$", lines[i + 1]):
-                offset = 2
-
+        parsed_date, same_line_rest = split_leading_date(lines[i])
+        if parsed_date and i + 1 < len(lines):
             entry_type = None
             amount = 0.0
             debit_empty = False
             desc_parts = []
-            skip = offset
+            skip = 1
 
-            for k in range(i + offset, min(i + offset + 10, len(lines))):
+            # Process any remainder text on the date line itself (e.g., "07:28 AM Received from Daddy CREDIT ₹500")
+            if same_line_rest:
+                rem = re.sub(r"^\d{1,2}:\d{2}\s*(?:AM|PM|am|pm)?\s*", "", same_line_rest).strip()
+                if rem:
+                    t_in, a_in, d_in = _extract_inline_type_and_amount(rem)
+                    if t_in and not entry_type:
+                        entry_type = t_in
+                    if a_in > 0 and amount == 0:
+                        amount = a_in
+                    if d_in and not any(d_in.startswith(x) for x in DISCARD_LINE_PREFIXES):
+                        desc_parts.append(d_in)
+
+            # Skip standalone time line immediately after date
+            offset = 1
+            if i + 1 < len(lines) and re.match(r"^\d{1,2}:\d{2}\s*(?:AM|PM|am|pm)?$", lines[i + 1]):
+                offset = 2
+                skip = 2
+
+            for k in range(i + offset, min(i + offset + 11, len(lines))):
                 cand = lines[k]
-                if parse_date_str(cand, is_exact=True):
+                next_d, _ = split_leading_date(cand)
+                if next_d:
                     break
 
-                cand_upper = cand.upper()
-                if cand_upper in ("CREDIT", "DEBIT", "CR", "DR"):
-                    entry_type = "income" if cand_upper in ("CREDIT", "CR") else "expense"
-                    skip = max(skip, k - i + 1)
-                elif cand == "-":
+                if cand == "-":
                     debit_empty = True
                     skip = max(skip, k - i + 1)
-                elif (cand.startswith("₹") or re.match(r"^[0-9,]+(?:\.[0-9]{1,2})?$", cand.replace("₹", "").strip())) and not cand.startswith("XXXX"):
-                    amt_val = clean_amount_str(cand)
-                    if amt_val > 0 and amount == 0:
-                        amount = amt_val
-                        if debit_empty and not entry_type:
-                            entry_type = "income"
-                        skip = max(skip, k - i + 1)
-                elif not any(cand.startswith(x) for x in DISCARD_LINE_PREFIXES):
-                    desc_parts.append(cand)
+                    continue
+
+                if any(cand.startswith(x) for x in DISCARD_LINE_PREFIXES):
                     skip = max(skip, k - i + 1)
+                    continue
+
+                t_in, a_in, d_in = _extract_inline_type_and_amount(cand)
+                if t_in and not entry_type:
+                    entry_type = t_in
+                if a_in > 0 and amount == 0:
+                    amount = a_in
+                    if debit_empty and not entry_type:
+                        entry_type = "income"
+                if d_in and not any(d_in.startswith(x) for x in DISCARD_LINE_PREFIXES):
+                    desc_parts.append(d_in)
+
+                skip = max(skip, k - i + 1)
 
             if amount > 0:
-                raw_desc = " ".join(desc_parts)
-                final_desc = clean_description(raw_desc)
-                
-                # Determine transaction type
+                final_desc = clean_description(" ".join(desc_parts))
                 if not entry_type:
                     desc_l = final_desc.lower()
                     if any(k in desc_l for k in ["salary", "received from", "upi received", "deposit", "credit", "refund"]):
@@ -227,27 +251,25 @@ def extract_from_pdf(file_path):
                 else:
                     final_type = entry_type
 
-                category = categorize_transaction(final_desc, final_type)
-
                 phonepe_txs.append({
                     "date": parsed_date,
                     "description": final_desc,
                     "amount": round(amount, 2),
                     "type": final_type,
-                    "category": category
+                    "category": categorize_transaction(final_desc, final_type),
                 })
 
             i += max(1, skip)
         else:
             i += 1
 
-    if len(phonepe_txs) >= 3:
+    if len(phonepe_txs) >= 2:
         return {
             "success": True,
             "transactions": phonepe_txs,
             "metadata": metadata,
             "is_scanned": False,
-            "message": f"Successfully extracted {len(phonepe_txs)} transactions from {metadata['provider']}."
+            "message": f"Successfully extracted {len(phonepe_txs)} transactions from {metadata['provider']}.",
         }
 
     # -------------------------------------------------------------
@@ -256,8 +278,7 @@ def extract_from_pdf(file_path):
     i = 0
     table_txs = []
     while i < len(lines):
-        line = lines[i]
-        parsed_date = parse_date_str(line, is_exact=True)
+        parsed_date = parse_date_str(lines[i], is_exact=True)
         if parsed_date and i + 1 < len(lines):
             desc = lines[i + 1]
             amounts = []
@@ -278,7 +299,6 @@ def extract_from_pdf(file_path):
             if amounts:
                 tx_type = "expense"
                 amount = 0.0
-
                 if len(amounts) >= 2:
                     debit_val = clean_amount_str(amounts[0])
                     credit_val = clean_amount_str(amounts[1])
@@ -292,21 +312,18 @@ def extract_from_pdf(file_path):
                         amount = max(debit_val, credit_val)
                 elif len(amounts) == 1:
                     amount = clean_amount_str(amounts[0])
-                    desc_lower = desc.lower()
-                    if any(k in desc_lower for k in ["salary", "credit", "deposit", "refund"]):
+                    if any(k in desc.lower() for k in ["salary", "credit", "deposit", "refund"]):
                         tx_type = "income"
 
                 if amount > 0:
                     clean_desc = clean_description(desc)
-                    category = categorize_transaction(clean_desc, tx_type)
                     table_txs.append({
                         "date": parsed_date,
                         "description": clean_desc,
                         "amount": round(amount, 2),
                         "type": tx_type,
-                        "category": category
+                        "category": categorize_transaction(clean_desc, tx_type),
                     })
-
             i += max(1, skip)
         else:
             i += 1
@@ -317,11 +334,11 @@ def extract_from_pdf(file_path):
             "transactions": table_txs,
             "metadata": metadata,
             "is_scanned": False,
-            "message": f"Successfully extracted {len(table_txs)} transactions from {metadata['provider']} tables."
+            "message": f"Successfully extracted {len(table_txs)} transactions from {metadata['provider']} tables.",
         }
 
     # -------------------------------------------------------------
-    # Strategy C: Single-line Free-form Parser
+    # Strategy C: Single-line Free-form Parser (supports integer + decimal amounts)
     # -------------------------------------------------------------
     single_line_txs = []
     for line in lines:
@@ -330,7 +347,7 @@ def extract_from_pdf(file_path):
 
         parsed_date = None
         date_raw = None
-        for pat, formats in INLINE_DATE_PATTERNS:
+        for pat, _ in INLINE_DATE_PATTERNS:
             m = re.search(pat, line, re.IGNORECASE)
             if m:
                 p_date = parse_date_str(m.group(1), is_exact=False)
@@ -342,7 +359,9 @@ def extract_from_pdf(file_path):
         if not parsed_date:
             continue
 
-        amounts = re.findall(r"(?:₹|\$|€|£)?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})|[0-9]+(?:\.[0-9]{1,2}))", line)
+        amounts = re.findall(r"(?:₹|Rs\.?|INR|\$|€|£)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)", line, re.IGNORECASE)
+        if not amounts:
+            amounts = re.findall(r"([0-9]{1,3}(?:,[0-9]{3})*\.[0-9]{1,2}|[0-9]+\.[0-9]{1,2})", line)
         if not amounts:
             continue
 
@@ -354,23 +373,22 @@ def extract_from_pdf(file_path):
         line_lower = line.lower()
         is_credit = bool(re.search(r"\b(cr|credit|deposit|salary|refund|interest|stipend|received)\b", line_lower))
         is_debit = bool(re.search(r"\b(dr|debit|withdrawal|paid|payment|upi|pos|atm|purchase)\b", line_lower))
-
         tx_type = "income" if (is_credit and not is_debit) else "expense"
 
         desc_clean = line.replace(date_raw, "")
         for a in amounts:
             desc_clean = desc_clean.replace(a, "")
+        desc_clean = re.sub(r"(?:₹|Rs\.?|INR|\$|€|£)", "", desc_clean, flags=re.IGNORECASE)
         desc_clean = re.sub(r"\b(cr|dr|credit|debit|inr|usd|eur)\b", "", desc_clean, flags=re.IGNORECASE)
         desc_clean = re.sub(r"[\/,\|\:\-\*\#]+", " ", desc_clean)
         desc_clean = clean_description(desc_clean)
 
-        category = categorize_transaction(desc_clean, tx_type)
         single_line_txs.append({
             "date": parsed_date,
             "description": desc_clean[:100],
             "amount": round(tx_amount, 2),
             "type": tx_type,
-            "category": category
+            "category": categorize_transaction(desc_clean, tx_type),
         })
 
     if single_line_txs:
@@ -379,12 +397,89 @@ def extract_from_pdf(file_path):
             "transactions": single_line_txs,
             "metadata": metadata,
             "is_scanned": False,
-            "message": f"Successfully extracted {len(single_line_txs)} transactions."
+            "message": f"Successfully extracted {len(single_line_txs)} transactions.",
         }
+
+    return None
+
+
+def _read_with_pdfplumber(file_path):
+    """Extracts text cleanly using pdfplumber if installed."""
+    text = ""
+    try:
+        import pdfplumber
+        with pdfplumber.open(file_path) as pdf:
+            for page in pdf.pages:
+                text += "\n" + (page.extract_text() or "")
+    except Exception:
+        pass
+    return text
+
+
+def _read_with_pypdf(file_path):
+    """Extracts text cleanly using pypdf fallback."""
+    text = ""
+    try:
+        import pypdf
+        reader = pypdf.PdfReader(file_path)
+        for page in reader.pages:
+            text += "\n" + (page.extract_text() or "")
+    except Exception:
+        pass
+    return text
+
+
+def extract_from_pdf(file_path):
+    """
+    Extracts transactions from bank or UPI statement PDFs (PhonePe, GPay, Paytm, SBI, HDFC, ICICI, etc.).
+    Tries both pdfplumber and pypdf text engines to maximize format compatibility.
+    """
+    if not os.path.exists(file_path):
+        return {
+            "success": False,
+            "transactions": [],
+            "is_scanned": False,
+            "message": "File not found.",
+        }
+
+    texts = []
+    t_plumber = _read_with_pdfplumber(file_path)
+    if t_plumber.strip():
+        texts.append(t_plumber)
+    t_pypdf = _read_with_pypdf(file_path)
+    if t_pypdf.strip() and t_pypdf != t_plumber:
+        texts.append(t_pypdf)
+
+    if not texts:
+        return {
+            "success": False,
+            "transactions": [],
+            "is_scanned": True,
+            "message": "This PDF appears to be a scanned image or contains no selectable digital text. Please upload a digital bank statement with selectable text.",
+        }
+
+    combined_len = max(len(re.sub(r"\s+", "", t)) for t in texts)
+    if combined_len < 25:
+        return {
+            "success": False,
+            "transactions": [],
+            "is_scanned": True,
+            "message": "This PDF appears to be a scanned image or contains no selectable digital text. Please upload a digital bank statement with selectable text.",
+        }
+
+    best_result = None
+    for txt in texts:
+        res = _parse_text_strategies(txt)
+        if res and res.get("success"):
+            if not best_result or len(res["transactions"]) > len(best_result["transactions"]):
+                best_result = res
+
+    if best_result:
+        return best_result
 
     return {
         "success": False,
         "transactions": [],
         "is_scanned": False,
-        "message": "No structured transactions could be detected in this PDF. Please check the file format or enter transactions manually."
+        "message": "No structured transactions could be detected in this PDF. Please verify the file format or enter transactions manually.",
     }
