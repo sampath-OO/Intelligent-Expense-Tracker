@@ -19,6 +19,7 @@ import report_generator
 import sample_generator
 from core import config as core_config
 from ui import theme as ui_theme
+from ui import components as ui_components
 from ui import auth as ui_auth
 from ui.pages import (
     overview,
@@ -30,13 +31,18 @@ from ui.pages import (
     audit_reports,
 )
 
-for _mod in (database, pdf_extractor, ml_engine, report_generator, sample_generator):
-    if not st.session_state.get("_modules_synced"):
+_APP_BUILD_ID = "20261208_2230"
+if st.session_state.get("_loaded_build") != _APP_BUILD_ID:
+    for _mod in (
+        database, pdf_extractor, ml_engine, report_generator, sample_generator,
+        core_config, ui_theme, ui_components, ui_auth,
+        overview, import_hub, ledger, merchants, planning, copilot_insights, audit_reports,
+    ):
         try:
             importlib.reload(_mod)
         except Exception:
             pass
-st.session_state["_modules_synced"] = True
+    st.session_state["_loaded_build"] = _APP_BUILD_ID
 
 # 3. Bootstrap Environment & Design System
 core_config.ensure_environment()
@@ -112,7 +118,24 @@ with st.sidebar:
     """, unsafe_allow_html=True)
 
     # Grouped Executive Pill Navigation
-    for group_title, items in core_config.NAV_GROUPS:
+    _DEFAULT_NAV_GROUPS = [
+        ("WORKSPACE", [
+            ("📊 Financial Overview", "📊  Financial Overview"),
+            ("📥 Import Statements", "📥  Import Statements"),
+            ("📑 Transaction Ledger", "📑  Transaction Ledger"),
+        ]),
+        ("PAYEES & PLANNING", [
+            ("🏢 Merchants & Payees", "🏢  Merchants & Payees"),
+            ("🎯 Budgets & Savings Goals", "🎯  Budgets & Goals"),
+        ]),
+        ("AI & ADVISORY", [
+            ("🧠 AI Insights & Copilot", "🧠  Insights & Copilot"),
+            ("📄 AI Audit & Reports", "📄  Audit & Reports"),
+        ]),
+    ]
+    nav_groups = getattr(core_config, "NAV_GROUPS", _DEFAULT_NAV_GROUPS)
+
+    for group_title, items in nav_groups:
         st.markdown(f'<div class="sidebar-group-title">{group_title}</div>', unsafe_allow_html=True)
         for page_key, page_label in items:
             is_active = st.session_state.nav_menu == page_key
